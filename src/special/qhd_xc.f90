@@ -1,10 +1,10 @@
 ! $Id$
 
 !  Exchange-correlation forces on an electron gas in Cartesian geometry.
-!  Used with qhd_pressure and qhd_bohm:
+!  Used with qhd_bohm:
 !    lexchange_term  Dirac exchange at T = 0,
-!    lxc_term        local XC free energy (Groth et al.) at the kT of qhd_pressure; replaces
-!                    lexchange_term,
+!    lxc_term        local XC free energy (Groth et al.) at the temperature kT (code energy
+!                    units); replaces lexchange_term,
 !    lxc_gradient    XC gradient correction (Sjostrom and Daligault), T = 0 coefficient.
 !  List qhd_xc after qhd_bohm so that their time-step bounds add up.
 !
@@ -39,13 +39,13 @@ module Special
   logical :: lxc_term = .false.
   logical :: lxc_gradient = .false.
   real(KIND=rkind8) :: m_particle_cgs = 0.0d0
+  real :: kT = 0.0
   real :: table_ratio_min = 0.01
   real :: table_ratio_max = 100.0
   integer :: ntable = 2000
   integer :: xc_stencil_order = 0
 
   real(KIND=rkind8) :: m_particle = 0.0d0
-  real, pointer :: kT => null()
   real(KIND=rkind8) :: e2_code = 0.0d0
   real :: qhd_exchange_coeff = 0.0
   real :: inv_m_particle = 0.0
@@ -72,10 +72,10 @@ module Special
   integer :: stencil_reach = 0
   real, dimension(:), allocatable :: d1_weight, d2_weight
 
-  namelist /special_init_pars/ lexchange_term, lxc_term, lxc_gradient, m_particle_cgs, &
+  namelist /special_init_pars/ lexchange_term, lxc_term, lxc_gradient, m_particle_cgs, kT, &
                                table_ratio_min, table_ratio_max, ntable, xc_stencil_order
 
-  namelist /special_run_pars/ lexchange_term, lxc_term, lxc_gradient, m_particle_cgs, &
+  namelist /special_run_pars/ lexchange_term, lxc_term, lxc_gradient, m_particle_cgs, kT, &
                               table_ratio_min, table_ratio_max, ntable, xc_stencil_order
 
   contains
@@ -103,7 +103,6 @@ module Special
     subroutine initialize_special(f)
 
       use EquationOfState, only: rho0
-      use SharedVariables, only: get_shared_variable
 
       real, contiguous, dimension(:,:,:,:) :: f
 
@@ -121,8 +120,7 @@ module Special
             call fatal_error('initialize_special','XC terms require unit_system=cgs')
         if (m_particle<=0.0d0) &
             call fatal_error('initialize_special', 'set m_particle_cgs>0 (special_init_pars/run_pars)')
-        if (lxc_term) call get_shared_variable('qhd_kT', kT, &
-            caller='initialize_special of qhd_xc: lxc_term takes kT from qhd_pressure')
+        if (kT<0.0) call fatal_error('initialize_special','kT must not be negative')
         if (lexchange_term .and. lxc_term) &
             call fatal_error('initialize_special', &
                 'lexchange_term and lxc_term both include exchange; set one of them to F')
@@ -137,7 +135,8 @@ module Special
         if (lxc_gradient) call check_gradient_grid()
         if (lxc_term .or. lxc_gradient) call build_tables(rho0)
         if (lxc_term .or. lxc_gradient) call set_fit_density_ranges()
-        if (lexchange_term) call check_exchange_temperature()
+        if (lexchange_term .and. kT>0.0) call warning('initialize_special', &
+            'lexchange_term is the T = 0 exchange, but kT is positive; see lxc_term')
       endif
 
       call keep_compiler_quiet(f)
@@ -167,23 +166,6 @@ module Special
       d2_weight = second_derivative_weights(stencil_reach)
 
     endsubroutine check_gradient_grid
-!***********************************************************************
-    subroutine check_exchange_temperature()
-
-! Warn if qhd_pressure is in the build with kT > 0, while the Dirac exchange is the one at T = 0.
-
-      use SharedVariables, only: get_shared_variable
-
-      real, pointer :: gas_kT
-      integer :: ierr
-
-      call get_shared_variable('qhd_kT', gas_kT, ierr, caller='check_exchange_temperature')
-      if (ierr /= 0) return
-
-      if (gas_kT > 0.0) call warning('check_exchange_temperature', &
-          'lexchange_term is the T = 0 exchange, but kT of qhd_pressure is positive; see lxc_term')
-
-    endsubroutine check_exchange_temperature
 !***********************************************************************
     subroutine set_fit_density_ranges()
 
